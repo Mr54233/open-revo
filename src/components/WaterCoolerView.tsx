@@ -13,6 +13,7 @@ import { CoolerPresetCards } from './water_cooler/CoolerPresetCards';
 import { CoolerCurvePanel } from './water_cooler/CoolerCurvePanel';
 import { CoolerManualRgbPanel } from './water_cooler/CoolerManualRgbPanel';
 import { CoolerDeviceSelectorModal } from './water_cooler/CoolerDeviceSelectorModal';
+import { trText, useI18n } from '../i18n/I18nContext';
 
 export type { CoolerTelemetry, CoolerCurvePoint, WaterCoolerDevice };
 
@@ -25,6 +26,7 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
   status,
   onConnectionChange,
 }) => {
+  useI18n();
   const [coolerData, setCoolerData] = useState<CoolerTelemetry>({
     connected: false,
     is_flow_ok: true,
@@ -51,7 +53,7 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
   const [isCoolerConnecting, setIsCoolerConnecting] = useState(false);
   const [isPairing, setIsPairing] = useState(false);
   const [isDeviceSelectorOpen, setIsDeviceSelectorOpen] = useState(false);
-  const [pairMsg, setPairMsg] = useState<string | null>(null);
+  const [pairMsg, setPairMsg] = useState<{ status: 'success' | 'error' | 'disconnect'; text: string } | null>(null);
   const isDraggingPumpRef = useRef(false);
   const strategyDebounceTimer = useRef<number | null>(null);
 
@@ -173,7 +175,7 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
       }, 1200);
     } catch (e) {
       console.error('Failed to connect cooler:', e);
-      setPairMsg('连接水冷箱超时，请确认水冷魔盒通电并在蓝牙覆盖范围内');
+      setPairMsg({ status: 'error', text: trText('连接水冷箱超时，请确认水冷魔盒通电并在蓝牙覆盖范围内') });
       setTimeout(() => setPairMsg(null), 4000);
     } finally {
       setTimeout(() => setIsCoolerConnecting(false), 800);
@@ -223,7 +225,7 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
     try {
       await invoke('fill_water_cooler');
       setCoolerData((prev) => ({ ...prev, is_priming: true }));
-      setPairMsg('已启动注水排气流程（水泵将脉冲启停 8 次排除管路气泡）');
+      setPairMsg({ status: 'success', text: trText('已启动注水排气流程（水泵将脉冲启停 8 次排除管路气泡）') });
       setTimeout(() => setPairMsg(null), 4000);
     } catch (e) {
       console.error('Failed to start fill water:', e);
@@ -237,7 +239,7 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
       if (res) {
         setCoolerData(res);
       }
-      setPairMsg('已安全断开水冷箱连接，水泵与冷排已停机');
+      setPairMsg({ status: 'disconnect', text: trText('已安全断开水冷箱连接，水泵与冷排已停机') });
       setTimeout(() => setPairMsg(null), 3500);
     } catch (e) {
       console.error('Failed to disconnect cooler:', e);
@@ -251,7 +253,7 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
       const res = await invoke<CoolerTelemetry>('reset_water_cooler');
       if (res) {
         setCoolerData(res);
-        setPairMsg('已恢复出厂策略：水泵标准巡航 / 冷排 75% / 幻彩流光 RGB');
+        setPairMsg({ status: 'success', text: trText('已恢复出厂策略：水泵标准巡航 / 冷排 75% / 幻彩流光 RGB') });
         setTimeout(() => setPairMsg(null), 3500);
       }
     } catch (e) {
@@ -266,12 +268,12 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
       const res = await invoke<CoolerTelemetry>('pair_water_cooler');
       if (res) {
         setCoolerData(res);
-        setPairMsg(`配对成功！已连接水冷箱: ${res.mac_address || '已更新'}`);
+        setPairMsg({ status: 'success', text: `配对成功！已连接水冷箱: ${res.mac_address || '已更新'}` });
         setTimeout(() => setPairMsg(null), 4000);
       }
     } catch (e: any) {
       console.error('Failed to pair cooler:', e);
-      setPairMsg(`配对失败: ${typeof e === 'string' ? e : '未找到水冷箱，请确认其通电并在附近'}`);
+      setPairMsg({ status: 'error', text: `配对失败: ${typeof e === 'string' ? e : '未找到水冷箱，请确认其通电并在附近'}` });
       setTimeout(() => setPairMsg(null), 5000);
     } finally {
       setIsPairing(false);
@@ -284,7 +286,7 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
       if (res) {
         setCoolerData(res);
       }
-      setPairMsg(`已绑定专属水冷箱: ${device.name} (${device.mac_address})`);
+      setPairMsg({ status: 'success', text: `已绑定专属水冷箱: ${device.name} (${device.mac_address})` });
       setTimeout(() => setPairMsg(null), 4000);
     } catch (e: any) {
       console.error('Failed to select water cooler device:', e);
@@ -348,40 +350,56 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
   const applyCoolerTemplate = (type: 'standard' | 'quiet' | 'aggressive' | 'linear') => {
     setCurveTemplate(type);
     let pts: CoolerCurvePoint[] = [];
+    let startTemp = 55;
+    let turboTemp = 90;
+
     if (type === 'standard') {
       pts = [
-        { temp: 40, fan_duty: 0, pump_voltage: 0 },
-        { temp: 55, fan_duty: 0, pump_voltage: 2 },
-        { temp: 68, fan_duty: 45, pump_voltage: 2 },
-        { temp: 78, fan_duty: 70, pump_voltage: 2 },
-        { temp: 88, fan_duty: 100, pump_voltage: 3 },
-      ];
-    } else if (type === 'quiet') {
-      pts = [
-        { temp: 40, fan_duty: 0, pump_voltage: 0 },
-        { temp: 65, fan_duty: 0, pump_voltage: 2 },
-        { temp: 75, fan_duty: 40, pump_voltage: 2 },
-        { temp: 84, fan_duty: 70, pump_voltage: 2 },
-        { temp: 92, fan_duty: 100, pump_voltage: 3 },
-      ];
-    } else if (type === 'aggressive') {
-      pts = [
-        { temp: 30, fan_duty: 0, pump_voltage: 0 },
-        { temp: 45, fan_duty: 30, pump_voltage: 2 },
-        { temp: 60, fan_duty: 60, pump_voltage: 2 },
-        { temp: 72, fan_duty: 85, pump_voltage: 3 },
-        { temp: 82, fan_duty: 100, pump_voltage: 3 },
-      ];
-    } else if (type === 'linear') {
-      pts = [
-        { temp: 35, fan_duty: 0, pump_voltage: 0 },
-        { temp: 50, fan_duty: 25, pump_voltage: 2 },
+        { temp: 45, fan_duty: 0, pump_voltage: 0 },
+        { temp: 55, fan_duty: 35, pump_voltage: 2 },
         { temp: 65, fan_duty: 50, pump_voltage: 2 },
-        { temp: 80, fan_duty: 75, pump_voltage: 2 },
+        { temp: 80, fan_duty: 60, pump_voltage: 2 },
+        { temp: 90, fan_duty: 75, pump_voltage: 2 },
         { temp: 95, fan_duty: 100, pump_voltage: 3 },
       ];
+      startTemp = 55;
+      turboTemp = 90;
+    } else if (type === 'quiet') {
+      pts = [
+        { temp: 50, fan_duty: 0, pump_voltage: 0 },
+        { temp: 65, fan_duty: 25, pump_voltage: 2 },
+        { temp: 75, fan_duty: 40, pump_voltage: 2 },
+        { temp: 85, fan_duty: 55, pump_voltage: 2 },
+        { temp: 92, fan_duty: 70, pump_voltage: 2 },
+        { temp: 98, fan_duty: 90, pump_voltage: 3 },
+      ];
+      startTemp = 65;
+      turboTemp = 95;
+    } else if (type === 'aggressive') {
+      pts = [
+        { temp: 40, fan_duty: 20, pump_voltage: 2 },
+        { temp: 45, fan_duty: 40, pump_voltage: 2 },
+        { temp: 55, fan_duty: 60, pump_voltage: 2 },
+        { temp: 70, fan_duty: 80, pump_voltage: 3 },
+        { temp: 85, fan_duty: 95, pump_voltage: 3 },
+        { temp: 90, fan_duty: 100, pump_voltage: 3 },
+      ];
+      startTemp = 45;
+      turboTemp = 80;
+    } else if (type === 'linear') {
+      pts = [
+        { temp: 35, fan_duty: 10, pump_voltage: 0 },
+        { temp: 45, fan_duty: 25, pump_voltage: 2 },
+        { temp: 60, fan_duty: 45, pump_voltage: 2 },
+        { temp: 75, fan_duty: 65, pump_voltage: 2 },
+        { temp: 85, fan_duty: 80, pump_voltage: 2 },
+        { temp: 95, fan_duty: 100, pump_voltage: 3 },
+      ];
+      startTemp = 45;
+      turboTemp = 85;
     }
     handleUpdateCoolerStrategy('smart', pts);
+    handleUpdatePumpThresholds(startTemp, turboTemp, true);
   };
 
   return (
@@ -394,12 +412,12 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
             top: '12px',
             right: '16px',
             zIndex: 30,
-            background: pairMsg.includes('失败')
+            background: pairMsg.status === 'error'
               ? 'rgba(159, 18, 57, 0.95)'
-              : pairMsg.includes('断开')
+              : pairMsg.status === 'disconnect'
                 ? 'var(--surface-overlay)'
                 : 'rgba(6, 78, 59, 0.95)',
-            border: `1px solid ${pairMsg.includes('失败') ? 'var(--status-error)' : pairMsg.includes('断开') ? 'var(--border-medium)' : 'var(--status-ok)'}`,
+            border: `1px solid ${pairMsg.status === 'error' ? 'var(--status-error)' : pairMsg.status === 'disconnect' ? 'var(--border-medium)' : 'var(--status-ok)'}`,
             color: 'var(--text-primary)',
             padding: '8px 14px',
             borderRadius: 'var(--radius-md)',
@@ -414,15 +432,15 @@ export const WaterCoolerView: React.FC<WaterCoolerViewProps> = ({
           }}
         >
           <span style={{ display: 'flex', alignItems: 'center' }}>
-            {pairMsg.includes('失败') ? (
+            {pairMsg.status === 'error' ? (
               <AlertTriangle size={14} className="text-rose-400" />
-            ) : pairMsg.includes('断开') ? (
+            ) : pairMsg.status === 'disconnect' ? (
               <Info size={14} className="text-slate-300" />
             ) : (
               <Check size={14} className="text-emerald-400" />
             )}
           </span>
-          <span style={{ flex: 1, lineHeight: 1.4 }}>{pairMsg}</span>
+          <span style={{ flex: 1, lineHeight: 1.4 }}>{pairMsg.text}</span>
           <button
             type="button"
             onClick={() => setPairMsg(null)}

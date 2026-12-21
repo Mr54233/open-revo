@@ -1,0 +1,163 @@
+import { AppTheme } from "../../../theme.slint";
+import { AppI18n } from "../../../i18n.slint";
+
+export component SystemClearDataModal inherits Rectangle {
+    in-out property <bool> is_open: false;
+    in-out property <bool> is_processing: false;
+
+    callback close();
+    callback confirm();
+
+    background: #000000bd;
+    TouchArea { }
+
+    Rectangle {
+        width: Math.min(parent.width - 60px, 520px);
+        height: Math.min(parent.height - 40px, 390px);
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+        background: AppTheme.is_light ? #ffffff : #141721;
+        border-radius: 12px;
+        border-width: 1px;
+        border-color: #f43f5e55;
+        clip: true;
+
+        VerticalLayout {
+            padding: 20px;
+            spacing: 14px;
+            alignment: space-between;
+
+            // Header
+            HorizontalLayout {
+                spacing: 12px;
+                VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 38px;
+                        height: 38px;
+                        border-radius: 8px;
+                        background: #f43f5e20;
+                        border-width: 1px;
+                        border-color: #f43f5e60;
+                        Image {
+                            source: @image-url("../../../assets/icons/trash.svg");
+                            width: 20px;
+                            height: 20px;
+                            colorize: #f43f5e;
+                            x: (parent.width - self.width) / 2;
+                            y: (parent.height - self.height) / 2;
+                        }
+                    }
+                }
+                VerticalLayout {
+                    spacing: 3px;
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.clear_modal_title");
+                        font-size: 15px;
+                        font-weight: 800;
+                        color: AppTheme.text_primary;
+                    }
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.clear_modal_sub");
+                        font-size: 11px;
+                        color: AppTheme.text_muted;
+                    }
+                }
+            }
+
+            // Warning Box
+            Rectangle {
+                border-radius: 8px;
+                background: AppTheme.is_light ? #fef2f2 : #1c141a;
+                border-width: 1px;
+                border-color: #f43f5e30;
+
+                VerticalLayout {
+                    padding: 12px;
+                    spacing: 8px;
+
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.clear_modal_warn");
+                        font-size: 11px;
+                        font-weight: 700;
+                        color: #fb7185;
+                    }
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.clear_item_1");
+                        font-size: 10.5px;
+                        color: AppTheme.text_secondary;
+                    }
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.clear_item_2");
+                        font-size: 10.5px;
+                        color: AppTheme.text_secondary;
+                    }
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.clear_item_3");
+                        font-size: 10.5px;
+                        color: AppTheme.text_secondary;
+                    }
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.clear_item_4");
+                        font-size: 10.5px;
+                        color: AppTheme.text_secondary;
+                    }
+                }
+            }
+
+            // Action Buttons
+            HorizontalLayout {
+                spacing: 10px;
+                alignment: end;
+
+                // Cancel
+                Rectangle {
+                    width: 80px;
+                    height: 32px;
+                    border-radius: 6px;
+                    background: t_cancel.has-hover ? AppTheme.surface_card_hover : AppTheme.surface_pill;
+                    border-width: 1px;
+                    border-color: AppTheme.border_medium;
+                    t_cancel := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { root.close(); }
+                    }
+                    Text {
+                        text: AppI18n.tr(AppI18n.rev, "system.cancel");
+                        font-size: 12px;
+                        color: AppTheme.text_primary;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+
+                // Confirm Danger
+                Rectangle {
+                    width: 120px;
+                    height: 32px;
+                    border-radius: 6px;
+                    background: root.is_processing ? #881337 : (t_confirm.has-hover ? #e11d48 : #be123c);
+                    border-width: 1px;
+                    border-color: #f43f5e;
+                    t_confirm := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => {
+                            if !root.is_processing {
+                                root.confirm();
+                            }
+                        }
+                    }
+                    Text {
+                        text: root.is_processing ? AppI18n.tr(AppI18n.rev, "system.clearing") : AppI18n.tr(AppI18n.rev, "system.confirm_clear");
+                        font-size: 12px;
+                        font-weight: 700;
+                        color: #ffffff;
+                        horizontal-alignment: center;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+}
+

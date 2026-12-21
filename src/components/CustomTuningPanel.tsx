@@ -16,6 +16,7 @@ import { TuningToolbar } from './tuning/TuningToolbar';
 import { CpuTuningSection } from './tuning/CpuTuningSection';
 import { GpuTuningSection } from './tuning/GpuTuningSection';
 import { BldFanStrategyPanel } from './tuning/BldFanStrategyPanel';
+import { trText, useI18n } from '../i18n/I18nContext';
 
 export const DEFAULT_8_POINT_CURVE: FanCurvePoint[] = [
   { temp: 40, duty: 22 },
@@ -73,6 +74,7 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
   onApplied,
   onToggleFanBoost,
 }) => {
+  useI18n();
   const [modelCaps, setModelCaps] = useState<ModelCapabilities | undefined>(capabilities);
   useEffect(() => {
     const isBldPreview = typeof window !== 'undefined' && window.location.search.includes('preview=bld');
@@ -123,6 +125,13 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
   const [gpuCaps, setGpuCaps] = useState<GpuTuningCapabilities | null>(null);
 
   const isDirectRpmFan = capabilities?.fan_boost_mode === 'direct_rpm_clamp' || modelCaps?.fan_boost_mode === 'direct_rpm_clamp';
+
+  // 硬件只有一条有效风扇通道（manifest: fan_independent_channels = false）。
+  // 这类机型必须走 apply_fan_curve_linked，且不能置 0x07C5 bit7。
+  // 注意与 profile.fan_curve_linked 区分：后者是「双通道机型把两条曲线同步」的 UI 开关，
+  // 硬件上仍有两个通道，必须继续走 apply_fan_curve_live。旧存档没有这个字段（默认 false），
+  // 所以命令选择只看机型能力，caps 未就绪时退回老行为。
+  const singleFanChannel = modelCaps ? !modelCaps.fan_independent_channels : false;
   const minDutyFloor = isDirectRpmFan ? 22 : 0;
 
   useEffect(() => {
@@ -301,6 +310,34 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
       console.error('Failed to load profiles list:', e);
     }
   };
+
+  // Listen for real-time GPU clock offset sync from plugins or external callers
+  useEffect(() => {
+    let unlisten: (() => void) | undefined;
+    listen<{ core_offset_mhz: number; mem_offset_mhz: number }>('gpu-clock-offsets-changed', (event) => {
+      if (event.payload) {
+        setProfile((prev) => {
+          if (
+            prev.gpu_core_offset_mhz === event.payload.core_offset_mhz &&
+            prev.gpu_mem_offset_mhz === event.payload.mem_offset_mhz
+          ) {
+            return prev;
+          }
+          return {
+            ...prev,
+            gpu_core_offset_mhz: event.payload.core_offset_mhz,
+            gpu_mem_offset_mhz: event.payload.mem_offset_mhz,
+          };
+        });
+      }
+    }).then((fn) => {
+      unlisten = fn;
+    });
+
+    return () => {
+      if (unlisten) unlisten();
+    };
+  }, []);
 
   useEffect(() => {
     if (!activeProfileId || presetsList.length === 0) return;
@@ -491,8 +528,9 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
       setPresetsList((prev) => prev.map((p) => (p.id === activeProfileId ? { ...res, profile: safeProfile } : p)));
       await invoke('apply_custom_profile', { profile: safeProfile });
       const isBld = isDirectRpmFan;
-      if (safeProfile.fan_isolated_output || isBld) {
-        triggerLiveFanApply(safeProfile.cpu_fan_curve, safeProfile.gpu_fan_curve);
+      // 单通道机型没有「独立输出」开关，重置后必须照样把新曲线推下去
+      if (safeProfile.fan_isolated_output || isBld || singleFanChannel) {
+        triggerLiveFanApply(safeProfile.cpu_fan_curve, safeProfile.gpu_fan_curve, singleFanChannel);
       }
       setResetSuccess(true);
       if (onApplied) onApplied();
@@ -531,11 +569,11 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
     try {
       const savedPath = await invoke<string | null>('export_profile_preset', { id: activeProfileId });
       if (savedPath) {
-        alert('调教方案已成功导出至：\n' + savedPath);
+        alert(trText('调教方案已成功导出至：\n') + savedPath);
       }
     } catch (e: any) {
       console.error('Failed to export profile:', e);
-      alert('导出调教方案失败: ' + e);
+      alert(trText('导出调教方案失败: ') + e);
     }
   };
 
@@ -554,7 +592,7 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
         await loadProfilesData();
         await handleSelectProfile(imported.id);
       } catch (err: any) {
-        alert('导入失败: ' + err);
+        alert(trText('导入失败: ') + err);
       }
     };
     reader.readAsText(file);
@@ -719,7 +757,7 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
   // Toggle BIOS OC switch with cross-generation NVRAM hardware execution
   const handleToggleBiosOc = async () => {
     if (biosStatus?.hardware_read && !biosStatus.supported) {
-      alert('当前机器主板固件或处理器未声明支持高级超频菜单 (Support=0x00)，已安全拦截！');
+      alert(trText('当前机器主板固件或处理器未声明支持高级超频菜单 (Support=0x00)，已安全拦截！'));
       return;
     }
 
@@ -751,29 +789,41 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
     }
   };
 
-  const triggerLiveFanApply = (cpuCurve: FanCurvePoint[], gpuCurve: FanCurvePoint[]) => {
+  const triggerLiveFanApply = (cpuCurve: FanCurvePoint[], gpuCurve: FanCurvePoint[], singleChannelOverride?: boolean) => {
     const isBld = isDirectRpmFan;
     if (!isBld && status.power_mode !== 4) return;
     if (liveFanDebounceRef.current) {
       clearTimeout(liveFanDebounceRef.current);
     }
+    // singleChannelOverride：用于「刚打开/关闭联动开关」这一拍，此时 profile 还是旧值
+    const useLinkedCommand = singleChannelOverride ?? singleFanChannel;
     liveFanDebounceRef.current = setTimeout(() => {
-      invoke('apply_fan_curve_live', { cpuCurve, gpuCurve }).catch((err) => {
-        console.warn('Failed to apply live fan curve:', err);
-      });
+      // 单通道机型（两把扇共用一条）：走 apply_fan_curve_linked，
+      // 由宿主清除 0x07C5 bit7。用老命令会置起隔离位，副扇改走 GPU 表后
+      // 永远停在第 0 档（零转待机，duty 必须为 0），从此不再转。
+      if (useLinkedCommand) {
+        invoke('apply_fan_curve_linked', { curve: cpuCurve }).catch((err) => {
+          console.warn('Failed to apply linked fan curve:', err);
+        });
+      } else {
+        invoke('apply_fan_curve_live', { cpuCurve, gpuCurve }).catch((err) => {
+          console.warn('Failed to apply live fan curve:', err);
+        });
+      }
     }, 250);
   };
 
   const handleCurveChange = (type: 'cpu' | 'gpu', newCurve: FanCurvePoint[]) => {
     const isBld = isDirectRpmFan;
-    if (profile.fan_curve_linked) {
+    const syncCurves = singleFanChannel || profile.fan_curve_linked;
+    if (syncCurves) {
       setProfile((prev) => ({
         ...prev,
         cpu_fan_curve: newCurve,
         gpu_fan_curve: newCurve,
       }));
-      if (profile.fan_isolated_output || isBld) {
-        triggerLiveFanApply(newCurve, newCurve);
+      if (singleFanChannel || profile.fan_isolated_output || isBld) {
+        triggerLiveFanApply(newCurve, newCurve, singleFanChannel);
       }
     } else {
       const curveKey = type === 'cpu' ? 'cpu_fan_curve' : 'gpu_fan_curve';
@@ -781,25 +831,29 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
       const nextGpu = type === 'gpu' ? newCurve : profile.gpu_fan_curve;
       setProfile((prev) => ({ ...prev, [curveKey]: newCurve }));
       if (profile.fan_isolated_output || isBld) {
-        triggerLiveFanApply(nextCpu, nextGpu);
+        triggerLiveFanApply(nextCpu, nextGpu, false);
       }
     }
   };
 
   const handleToggleFanCurveLinked = (linked: boolean) => {
     const isBld = isDirectRpmFan;
-    setProfile((prev) => {
-      const next = { ...prev, fan_curve_linked: linked };
-      if (linked) {
-        const activeCurve = fanCurveTab === 'cpu' ? prev.cpu_fan_curve : prev.gpu_fan_curve;
-        next.cpu_fan_curve = activeCurve;
-        next.gpu_fan_curve = activeCurve;
-        if (prev.fan_isolated_output || isBld) {
-          triggerLiveFanApply(activeCurve, activeCurve);
-        }
+    const activeCurve = fanCurveTab === 'cpu' ? profile.cpu_fan_curve : profile.gpu_fan_curve;
+    if (linked) {
+      setProfile((prev) => ({
+        ...prev,
+        fan_curve_linked: linked,
+        cpu_fan_curve: activeCurve,
+        gpu_fan_curve: activeCurve,
+      }));
+      if (profile.fan_isolated_output || isBld) {
+        // 这个开关只在双通道机型显示，命令固定走 apply_fan_curve_live；
+        // 显式传 false 避免这一拍读到状态里的旧值
+        triggerLiveFanApply(activeCurve, activeCurve, false);
       }
-      return next;
-    });
+    } else {
+      setProfile((prev) => ({ ...prev, fan_curve_linked: linked }));
+    }
   };
 
   const handleToggleFanRampRate = async (nextVal: boolean) => {
@@ -915,9 +969,7 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
                 color: 'var(--text-main)',
                 marginBottom: '8px',
               }}
-            >
-              当前机型尚未适配硬件契约
-            </div>
+            > {trText('当前机型尚未适配硬件契约')} </div>
             <div
               style={{
                 fontSize: '13px',
@@ -925,9 +977,7 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
                 lineHeight: 1.6,
                 maxWidth: '460px',
               }}
-            >
-              为保障硬件与供电安全，OpenRevo 已自动启用硬件只读保护，暂不支持对未适配机型下发功耗控制与风扇曲线调节。
-            </div>
+            > {trText('为保障硬件与供电安全，OpenRevo 已自动启用硬件只读保护，暂不支持对未适配机型下发功耗控制与风扇曲线调节。')} </div>
           </div>
         ) : (
           /* 3-Column Grid with Comfortable Padding */
@@ -1119,9 +1169,7 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
           >
             <span style={{ fontSize: '13px', lineHeight: 1 }}>⚠️</span>
             <span>
-              <strong style={{ color: 'rgba(255, 255, 255, 0.7)' }}>免责声明：</strong>
-              OpenRevo 仅提供底层硬件操控能力，参数配置权完全归属用户。超出出厂规格的极限功耗、温控或频率偏移可能导致硬件保护性黑屏、断电或重置，请根据整机散热与供电合理调校，相关风险由操作者自负。
-            </span>
+              <strong style={{ color: 'rgba(255, 255, 255, 0.7)' }}>{trText('免责声明：')}</strong> {trText('OpenRevo 仅提供底层硬件操控能力，参数配置权完全归属用户。超出出厂规格的极限功耗、温控或频率偏移可能导致硬件保护性黑屏、断电或重置，请根据整机散热与供电合理调校，相关风险由操作者自负。')} </span>
           </div>
 
           <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
@@ -1154,9 +1202,7 @@ export const CustomTuningPanel: React.FC<CustomTuningPanelProps> = ({
                   e.currentTarget.style.background = 'rgba(255, 255, 255, 0.08)';
                   e.currentTarget.style.color = '#cbd5e1';
                 }}
-              >
-                关闭
-              </button>
+              > {trText('关闭')} </button>
             )}
           </div>
         </div>
